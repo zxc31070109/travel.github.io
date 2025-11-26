@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>我的六日旅程</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Vue.js 3 -->
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <!-- PapaParse (更換為 unpkg 來源，較穩定) -->
+    <script src="https://unpkg.com/papaparse@5.4.1/papaparse.min.js"></script>
+    <!-- FontAwesome -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@300;400;500;700&display=swap" rel="stylesheet">
+    
+    <style>
+        body { font-family: 'Noto Sans TC', sans-serif; }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+        .timeline-line::before {
+            content: ''; position: absolute; top: 0; bottom: 0; left: 20px; width: 2px; background: #e5e7eb; z-index: 0;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 text-gray-800">
+
+<div id="app" class="max-w-md mx-auto bg-white min-h-screen shadow-xl relative pb-20">
+    
+    <!-- 讀取畫面 -->
+    <div v-if="loading" class="fixed inset-0 bg-white z-50 flex flex-col items-center justify-center p-6 text-center">
+        <i class="fa-solid fa-plane fa-bounce text-4xl text-blue-500 mb-4"></i>
+        <p class="text-lg font-bold mb-2">正在讀取行程...</p>
+        <p class="text-xs text-gray-400">連線中...</p>
+    </div>
+
+    <!-- 錯誤提示 -->
+    <div v-if="errorMsg" class="fixed inset-0 bg-white z-50 flex flex-col items-center justify-center p-6 text-center">
+        <i class="fa-solid fa-triangle-exclamation text-4xl text-red-500 mb-4"></i>
+        <h3 class="text-xl font-bold mb-2">發生錯誤</h3>
+        <p class="text-gray-600 mb-4 text-sm">{{ errorMsg }}</p>
+        <button @click="location.reload()" class="bg-blue-500 text-white px-6 py-2 rounded-full shadow hover:bg-blue-600">重新整理</button>
+    </div>
+
+    <div v-if="!loading && !errorMsg">
+        <!-- 1. 動態首頁 Header -->
+        <header class="bg-gradient-to-r from-blue-500 to-teal-400 text-white p-6 rounded-b-3xl shadow-lg relative overflow-hidden transition-all duration-500">
+            <div class="absolute top-0 right-0 opacity-20 transform translate-x-4 -translate-y-4">
+                <i class="fa-solid fa-plane-departure text-9xl"></i>
+            </div>
+            
+            <div class="relative z-10">
+                <div class="text-sm opacity-90 mb-1">{{ currentDayData?.date || '日期未設定' }}</div>
+                <h1 class="text-3xl font-bold mb-2">{{ currentDayData?.location || '地點未設定' }}</h1>
+                
+                <!-- 天氣 API -->
+                <div class="flex items-center gap-3 mt-4 bg-white/20 backdrop-blur-sm p-3 rounded-xl inline-flex">
+                    <div v-if="weatherLoading" class="animate-pulse text-sm">天氣載入中...</div>
+                    <div v-else class="flex items-center gap-2">
+                        <i :class="weatherIcon" class="text-2xl"></i>
+                        <span class="text-2xl font-bold">{{ currentTemp }}°C</span>
+                    </div>
+                </div>
+                <p class="mt-2 text-sm opacity-90">Day {{ currentDayIndex + 1 }} - {{ currentDayData?.title }}</p>
+            </div>
+        </header>
+
+        <!-- 日期選擇器 (Tab) -->
+        <div class="flex overflow-x-auto gap-2 p-4 no-scrollbar sticky top-0 bg-white/95 backdrop-blur z-20 shadow-sm">
+            <button 
+                v-for="(day, index) in parsedItinerary" 
+                :key="index"
+                @click="switchDay(index)"
+                :class="['flex-shrink-0 px-4 py-2 rounded-full text-sm font-bold transition-all', 
+                currentDayIndex === index ? 'bg-blue-500 text-white shadow-md transform scale-105' : 'bg-gray-100 text-gray-500']"
+            >
+                Day {{ day.day }}
+            </button>
+        </div>
+
+        <!-- 2. Smart Timeline -->
+        <main class="px-4 py-2">
+            <div v-if="currentDayData?.events.length === 0" class="text-center py-10 text-gray-400">
+                <p>今天沒有行程資料，請檢查 Google Sheet 的 Events 分頁。</p>
+            </div>
+
+            <div class="relative timeline-line pl-2" v-else>
+                
+                <div v-for="(event, idx) in currentDayData.events" :key="idx" class="mb-8 relative z-10 group">
+                    <div class="flex items-start">
+                        <div class="flex flex-col items-center mr-4 w-10 flex-shrink-0">
+                            <!-- Icon -->
+                            <div :class="getIconColor(event.type)" class="w-10 h-10 rounded-full flex items-center justify-center text-white shadow-md border-4 border-white transition-transform hover:scale-110">
+                                <i :class="getIconClass(event.type)"></i>
+                            </div>
+                            <!-- Time -->
+                            <span class="text-xs font-bold text-gray-400 mt-1">{{ event.time }}</span>
+                        </div>
+
+                        <!-- Card -->
+                        <div class="flex-1 bg-white border border-gray-100 rounded-2xl p-4 shadow-sm hover:shadow-md transition-shadow cursor-default">
+                            <div class="flex justify-between items-start">
+                                <h3 class="font-bold text-lg text-gray-800 leading-tight">{{ event.title }}</h3>
+                                <!-- Map Link -->
+                                <a :href="getMapUrl(event.title)" target="_blank" class="text-blue-500 hover:text-blue-700 bg-blue-50 p-2 rounded-full flex-shrink-0 ml-2">
+                                    <i class="fa-solid fa-location-dot"></i>
+                                </a>
+                            </div>
+                            
+                            <p class="text-gray-600 text-sm mt-1 mb-2">{{ event.desc }}</p>
+                            
+                            <!-- Tags -->
+                            <div class="flex gap-2 mt-2" v-if="event.note">
+                                <span class="text-xs bg-yellow-100 text-yellow-700 px-2 py-1 rounded">
+                                    <i class="fa-solid fa-circle-exclamation mr-1"></i>{{ event.note }}
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- End of Day -->
+                <div class="flex items-center ml-1 pb-10">
+                    <div class="w-8 h-8 rounded-full bg-gray-300 flex items-center justify-center text-white border-4 border-white">
+                        <i class="fa-solid fa-bed"></i>
+                    </div>
+                    <span class="ml-4 text-gray-400 text-sm">本日行程結束</span>
+                </div>
+
+            </div>
+        </main>
+    </div>
+</div>
+
+<script>
+    const { createApp } = Vue;
+
+    createApp({
+        data() {
+            return {
+                // 你的 Sheet ID
+                sheetId: '1GYZ02G6x_8yA4CSMHxokugvXS5Uihz7uapF1DaTeNYs',
+                
+                loading: true,
+                errorMsg: '',
+                parsedItinerary: [], 
+                currentDayIndex: 0,
+                
+                // 天氣相關
+                weatherLoading: false,
+                currentTemp: '--',
+                weatherCode: 0,
+            }
+        },
+        computed: {
+            currentDayData() {
+                return this.parsedItinerary[this.currentDayIndex];
+            },
+            weatherIcon() {
+                const code = this.weatherCode;
+                if (code <= 1) return 'fa-solid fa-sun text-yellow-400';
+                if (code <= 3) return 'fa-solid fa-cloud-sun text-yellow-200';
+                if (code <= 48) return 'fa-solid fa-smog text-gray-300';
+                if (code <= 67) return 'fa-solid fa-cloud-rain text-blue-300';
+                if (code <= 77) return 'fa-solid fa-snowflake text-white';
+                if (code >= 95) return 'fa-solid fa-bolt text-yellow-500';
+                if (code >= 80) return 'fa-solid fa-cloud-showers-heavy text-blue-400';
+                return 'fa-solid fa-cloud text-gray-200';
+            }
+        },
+        methods: {
+            async fetchGoogleSheets() {
+                // 檢查 Papa 是否載入成功
+                if (typeof Papa === 'undefined') {
+                    this.errorMsg = "系統錯誤: CSV 解析工具載入失敗，請檢查網路連線。";
+                    this.loading = false;
+                    return;
+                }
+
+                this.loading = true;
+                this.errorMsg = '';
+                try {
+                    // 使用 gviz API
+                    const daysUrl = `https://docs.google.com/spreadsheets/d/${this.sheetId}/gviz/tq?tqx=out:csv&sheet=Days`;
+                    const eventsUrl = `https://docs.google.com/spreadsheets/d/${this.sheetId}/gviz/tq?tqx=out:csv&sheet=Events`;
+
+                    const [daysRes, eventsRes] = await Promise.all([
+                        fetch(daysUrl), 
+                        fetch(eventsUrl)
+                    ]);
+
+                    if (!daysRes.ok || !eventsRes.ok) {
+                        throw new Error("無法連接 Google Sheet，請確認 ID 正確並已「發布到網路」。");
+                    }
+
+                    const daysText = await daysRes.text();
+                    const eventsText = await eventsRes.text();
+
+                    // 檢查是否返回 HTML (權限錯誤)
+                    if(daysText.includes("<!DOCTYPE") || eventsText.includes("<!DOCTYPE")) {
+                        throw new Error("權限不足：請將試算表共用權限設為「知道連結的任何人」皆可檢視。");
+                    }
+
+                    // 使用 PapaParse
+                    const daysData = Papa.parse(daysText, { header: true, dynamicTyping: true, skipEmptyLines: true }).data;
+                    const eventsData = Papa.parse(eventsText, { header: true, dynamicTyping: true, skipEmptyLines: true }).data;
+
+                    if (daysData.length === 0) throw new Error("Days 分頁讀取不到資料，請檢查欄位標題。");
+
+                    // 資料整合
+                    this.parsedItinerary = daysData.map(dayRow => {
+                        const dayNum = String(dayRow.Day || dayRow.day);
+                        const dayEvents = eventsData.filter(e => String(e.Day || e.day) === dayNum);
+                        
+                        // 排序活動
+                        dayEvents.sort((a, b) => (a.Time || '').localeCompare(b.Time || ''));
+
+                        // 經緯度容錯
+                        const lat = dayRow.Lat || dayRow.lat;
+                        const lon = dayRow.Lon || dayRow.lon;
+
+                        return {
+                            day: dayNum,
+                            date: dayRow.Date || dayRow.date,
+                            location: dayRow.Location || dayRow.location,
+                            title: dayRow.Title || dayRow.title,
+                            lat: lat,
+                            lon: lon,
+                            events: dayEvents.map(e => ({
+                                time: e.Time || e.time,
+                                type: (e.Type || e.type || 'spot').toLowerCase(), 
+                                title: e.Title || e.title,
+                                desc: e.Desc || e.desc,
+                                note: e.Note || e.note
+                            }))
+                        };
+                    });
+
+                    this.loading = false;
+                    this.fetchWeather();
+
+                } catch (e) {
+                    console.error(e);
+                    this.errorMsg = e.message || "發生未知錯誤";
+                    this.loading = false;
+                }
+            },
+            switchDay(index) {
+                this.currentDayIndex = index;
+                this.fetchWeather();
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+            },
+            getIconClass(type) {
+                const map = {
+                    'flight': 'fa-plane',
+                    'train': 'fa-train-subway',
+                    'bus': 'fa-bus',
+                    'food': 'fa-utensils',
+                    'spot': 'fa-camera',
+                    'hotel': 'fa-hotel',
+                    'shop': 'fa-bag-shopping'
+                };
+                return `fa-solid ${map[type] || 'fa-location-dot'}`;
+            },
+            getIconColor(type) {
+                const map = {
+                    'flight': 'bg-blue-500',
+                    'train': 'bg-green-500',
+                    'bus': 'bg-green-600',
+                    'food': 'bg-orange-400',
+                    'spot': 'bg-rose-400',
+                    'hotel': 'bg-indigo-500',
+                    'shop': 'bg-purple-500'
+                };
+                return map[type] || 'bg-gray-400';
+            },
+            getMapUrl(locationName) {
+                if (!locationName) return '#';
+                return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(locationName)}`;
+            },
+            async fetchWeather() {
+                if (!this.currentDayData) return;
+                const { lat, lon } = this.currentDayData;
+                if (!lat || !lon) {
+                    this.currentTemp = '--';
+                    return;
+                }
+
+                this.weatherLoading = true;
+                try {
+                    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current_weather=true`;
+                    const res = await fetch(url);
+                    const data = await res.json();
+                    
+                    if (data.current_weather) {
+                        this.currentTemp = Math.round(data.current_weather.temperature);
+                        this.weatherCode = data.current_weather.weathercode;
+                    }
+                } catch (e) {
+                    this.currentTemp = '--';
+                } finally {
+                    this.weatherLoading = false;
+                }
+            }
+        },
+        mounted() {
+            this.fetchGoogleSheets();
+        }
+    }).mount('#app');
+</script>
+</body>
+</html>
